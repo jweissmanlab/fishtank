@@ -33,6 +33,18 @@ Direct path (faster, no conda overhead):
 
 Tests are configured in `pyproject.toml` (`[tool.pytest.ini_options]`): testpath is `tests/`, import mode is `importlib`.
 
+### `.config.ini` (required for deconwolf tests)
+
+`ft.filters.deconwolf` reads a `.config.ini` at the repo root (resolved relative to the installed `src/fishtank/filters/deconwolf.py`, so a git worktree needs its own copy). It is gitignored and not checked in. Without it, `tests/test_filters.py::test_deconwolf` and `tests/test_cellpose.py::test_cellpose_3d` (which uses the deconwolf filter) fail with `FileNotFoundError: Config file not found`. Format:
+
+```ini
+[Paths]
+dw_path = /lab/solexa_weissman/wcolgan/tools/deconwolf/builddir/dw
+dw_psf_path = /lab/solexa_weissman/wcolgan/fishtank/tests/data/dw_psf
+```
+
+`dw_psf_path` is a directory of PSFs named `{color}_z{z_step_nm}_psf.tiff` (e.g. `405_z600_psf.tiff`), made with deconwolf's `dw_bw`.
+
 ## Code style
 
 Uses `ruff` for linting and formatting. Line length is 120. Docstrings follow numpy convention. Run via:
