@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning][].
 
 ### Changed
 
+- `masks_to_polygons` traces each cell on its bounding box instead of scanning the whole volume per cell. Output is unchanged; about 9x faster on a 300-cell 3D volume.
+
 ### Fixes
 
 - `fishtank cellpose` with `gpu=True` raises `RuntimeError` when no working CUDA or MPS device is found, instead of silently running on the CPU while holding the GPU.
