@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning][].
 ### Fixes
 
 - `fishtank cellpose` with `gpu=True` raises `RuntimeError` when no working CUDA or MPS device is found, instead of silently running on the CPU while holding the GPU.
+- `determine_fov_format` raises `FileNotFoundError` instead of `ValueError` when no file matches, so a missing image is reported the same way whether or not the pattern fixes the FOV width.
 
 ## [0.3.7]
 
