@@ -13,8 +13,11 @@ Fishtank provides a number command line scripts to help with common tasks. These
     scripts.aggregate_polygons
     scripts.assign_proseg
     scripts.assign_spots
+    scripts.calibrate_psf
     scripts.cellpose
+    scripts.decode_psf
     scripts.decode_spots
     scripts.detect_spots
     scripts.fovs
+    scripts.score_spots
 ```

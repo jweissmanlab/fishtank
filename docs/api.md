@@ -73,6 +73,22 @@
     decode.spot_intensities
     decode.expectation_maximization
     decode.logistic_regression
+    decode.psf_mixture.greedy_decode
+    decode.psf_mixture.pixel_decode
+    decode.psf_mixture.unmix
+    decode.psf_mixture.nearest_codeword
+    decode.psf_mixture.templates
+    decode.psf_mixture.highpass
+    decode.psf_mixture.matched_filter
+    decode.psf_mixture.sample_matched
+    decode.psf_mixture.merge_duplicates
+    decode.psf_mixture.decoy_weights
+    decode.psf_mixture.measure_kernel
+    decode.psf_mixture.fit_illumination
+    decode.psf_mixture.codeword_margin
+    decode.target_decoy.score
+    decode.target_decoy.qvalues
+    decode.target_decoy.feature_matrix
 
 ```
 
