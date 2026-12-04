@@ -23,12 +23,12 @@ def _get_filter(name, filter_args):
     """Get a filter function by name"""
     if name is None:
         return lambda x: x
-    elif hasattr(ft.filters, name):
-        return partial(getattr(ft.filters, name), **filter_args)
-    elif hasattr(ski.filters, name):
-        return partial(getattr(ski.filters, name) ** filter_args)
-    else:
-        raise ValueError(f"Filter {name} not found in fishtank.filters or skimage.filters")
+    # fishtank first; getattr can also return a submodule (fishtank.filters.gaussian), so check it is a function
+    for module in (ft.filters, ski.filters):
+        f = getattr(module, name, None)
+        if callable(f):
+            return partial(f, **filter_args)
+    raise ValueError(f"Filter {name} not found in fishtank.filters or skimage.filters")
 
 def _remove_hot_pixels(img, size=3, ratio=5.0, sigma_floor=5.0):
     """Replace isolated hot/dead pixels with their local median before registration.
@@ -126,6 +126,35 @@ def _load_reg_img(input, fov, series, reg_bit, reg_color, channels, file_pattern
     return reg_img
 
 
+def _filter_stack(filter, img):
+    """Apply a 2D filter to each z-slice of a (Z, Y, X) image."""
+    return ski.util.apply_parallel(filter, img, chunks=(1, img.shape[1], img.shape[2]), dtype=img.dtype, channel_axis=0)
+
+
+class _NormalizedMax:
+    """Running max projection of filtered channels, each normalized to a common intensity scale.
+
+    Each (Z, Y, X) channel is filtered, divided by its ``pct`` percentile so every bit contributes
+    on the same scale regardless of brightness, and max-projected into the running image. The final
+    image is rescaled by the mean channel percentile so that ``spot_threshold`` stays in
+    approximately the same intensity units as an unnormalized max projection.
+    """
+
+    def __init__(self, filter, pct):
+        self.filter, self.pct, self.img, self.scales = filter, pct, None, []
+
+    def add(self, channel_img):
+        filtered = _filter_stack(self.filter, channel_img).astype(np.float32)
+        scale = max(float(np.percentile(filtered[:, ::4, ::4], self.pct)), 1.0)
+        self.scales.append(scale)
+        filtered /= scale
+        self.img = filtered if self.img is None else np.maximum(self.img, filtered)
+        return scale
+
+    def result(self):
+        return self.img * float(np.mean(self.scales))
+
+
 def get_parser():
     """Get parser for detect_spots script"""
     parser = argparse.ArgumentParser(add_help=False)
@@ -184,6 +213,21 @@ def get_parser():
         default=None,
         help="Z-slices to use for segmentation (e.g., 1 or 1,2,3 or 1:20:5)",
     )
+    parser.add_argument(
+        "--common_norm",
+        type=parse_bool,
+        default=False,
+        help="Filter and normalize each common bit before max projection so all bits contribute equally",
+    )
+    parser.add_argument(
+        "--common_norm_pct", type=float, default=99.9, help="Percentile used to normalize common bits"
+    )
+    parser.add_argument(
+        "--spot_z_radius",
+        type=int,
+        default=0,
+        help="Number of z-slices above/below each spot to include in intensity quantification",
+    )
     parser.set_defaults(func=detect_spots)
     return parser
 
@@ -213,6 +257,9 @@ def detect_spots(
     reg_clip_pct: float | None = None,
     scale_factor: float | None = None,
     z_slices: list[int] | slice | None = None,
+    common_norm: bool = False,
+    common_norm_pct: float = 99.9,
+    spot_z_radius: int = 0,
     **kwargs,
 ):
     """Detect spots in an image and quantify their intensity.
@@ -269,6 +316,15 @@ def detect_spots(
         Factor to convert pixel coordinates to microns. If None, will use micron_per_pixel from image metadata.
     z_slices
         Z-slices to use for spot_detection (e.g., 1 or 1,2,3 or 1:20:5).
+    common_norm
+        If True, filter each common bit and normalize it by its ``common_norm_pct`` percentile before
+        max projection. Useful when spots are detected from many bits with different brightness
+        (e.g. barcode bits instead of / in addition to common bits).
+    common_norm_pct
+        Percentile used to normalize each common bit when ``common_norm`` is True.
+    spot_z_radius
+        Number of z-slices above and below each spot's z to include when quantifying intensities.
+        0 (default) uses only the spot's z-slice.
     """
     # Setup
     logger = logging.getLogger("detect_spots")
@@ -296,27 +352,59 @@ def detect_spots(
     reg_img = _load_reg_img(input, fov, ref_series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct)
     current_drift = np.zeros(3, dtype=int) if z_drift else np.zeros(2, dtype=int)
     # Get common image
-    if len(ref_channels.query("bit in @common_bits")) == len(common_bits):
-        common_img = ref_img[ref_channels.bit.isin(common_bits)].squeeze()
-        if common_img.ndim > 3: # (C, Z, Y, X)
-            common_img = common_img.max(axis=0) # (Z, Y, X)
+    if common_norm:
+        logger.info(f"Getting normalized common bit max projection with {filter_name} filter")
+        projector = _NormalizedMax(filter, common_norm_pct)
+        common_channels = channels.query("bit in @common_bits and bit not in @exclude_bits")
+        if len(common_channels) == 0:
+            raise ValueError(f"--common_norm needs common bits; none of {common_bits} are imaged")
+        for series, series_channels in common_channels.groupby("series", sort=False):
+            if series == ref_series:
+                ref_stack = ref_img if ref_img.ndim == 4 else ref_img[np.newaxis, ...]
+                in_ref = ref_channels.bit.isin(series_channels.bit).values
+                img = ref_stack[in_ref]
+                series_channels = ref_channels[in_ref]
+                drift = np.zeros(2, dtype=int)
+            else:
+                logger.info(f"Loading series {series}")
+                img, _ = ft.io.read_fov(
+                    input, fov, channels=series_channels, file_pattern=file_pattern, z_slices=z_slices
+                )
+                series_reg_img = _load_reg_img(
+                    input, fov, series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct
+                )
+                drift = ski.registration.phase_cross_correlation(reg_img, series_reg_img)[0].astype(int)
+                logger.info(f"Series drift: {drift}")
+            if img.ndim == 3:  # (Z, Y, X)
+                img = img[np.newaxis, ...]
+            img = np.roll(img, shift=drift[-2:], axis=(-2, -1))
+            for bit, channel_img in zip(series_channels.bit, img, strict=True):
+                scale = projector.add(channel_img)
+                logger.info(f"Bit {bit} normalization scale: {scale:.1f}")
+        common_img = projector.result()
+        del ref_img
     else:
-        common_img = []
-        logger.info("Getting common bit max projection")
-        for series, series_channels in channels.query("bit in @common_bits").groupby("series", sort=False):
-            logger.info(f"Loading series {series}")
-            img, _ = ft.io.read_fov(input, fov, channels=series_channels, file_pattern=file_pattern, z_slices=z_slices)
-            series_reg_img = _load_reg_img(input, fov, series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct)
-            drift = ski.registration.phase_cross_correlation(reg_img, series_reg_img)[0].astype(int)
-            logger.info(f"Series drift: {drift}")
-            img = np.roll(img, shift=drift[:2], axis=(-2, -1))# apply drift correction
-            common_img.append(img.max(axis=0))  # (Z, Y, X)
-        common_img = np.stack(common_img).max(axis=0)  # (Z, Y, X)
-    del ref_img
-    logger.info(f"Applying {filter_name} filter")
-    common_img = ski.util.apply_parallel(
-        filter, common_img, chunks=(1, common_img.shape[1], common_img.shape[2]), dtype=common_img.dtype, channel_axis=0
-    )
+        if len(ref_channels.query("bit in @common_bits")) == len(common_bits):
+            common_img = ref_img[ref_channels.bit.isin(common_bits)].squeeze()
+            if common_img.ndim > 3: # (C, Z, Y, X)
+                common_img = common_img.max(axis=0) # (Z, Y, X)
+        else:
+            common_img = []
+            logger.info("Getting common bit max projection")
+            for series, series_channels in channels.query("bit in @common_bits").groupby("series", sort=False):
+                logger.info(f"Loading series {series}")
+                img, _ = ft.io.read_fov(input, fov, channels=series_channels, file_pattern=file_pattern, z_slices=z_slices)
+                series_reg_img = _load_reg_img(input, fov, series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct)
+                drift = ski.registration.phase_cross_correlation(reg_img, series_reg_img)[0].astype(int)
+                logger.info(f"Series drift: {drift}")
+                img = np.roll(img, shift=drift[-2:], axis=(-2, -1))  # apply drift correction
+                common_img.append(img.max(axis=0))  # (Z, Y, X)
+            common_img = np.stack(common_img).max(axis=0)  # (Z, Y, X)
+        del ref_img
+        logger.info(f"Applying {filter_name} filter")
+        common_img = ski.util.apply_parallel(
+            filter, common_img, chunks=(1, common_img.shape[1], common_img.shape[2]), dtype=common_img.dtype, channel_axis=0
+        )
     # Detect spots
     logger.info(f"Detecting spots with threshold {spot_threshold}")
     common_img = np.pad(common_img, ((1, 1), (0, 0), (0, 0)), mode="constant")  # pad z axis
@@ -384,7 +472,7 @@ def detect_spots(
         # Get spot intensities
         logger.info("Getting spot intensities")
         spots[series_channels.bit] = ft.decode.spot_intensities(
-            img, spots.x - drift[-1], spots.y - drift[-2], z, spot_radius
+            img, spots.x - drift[-1], spots.y - drift[-2], z, spot_radius, z_radius=spot_z_radius
         )
     # Clean up
     spots = spots.dropna().copy()

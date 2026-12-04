@@ -27,6 +27,7 @@ dependencies = [
   "dask",
   "geopandas>=1.1",
   "matplotlib",
+  "numba",
   "numpy",
   "pandas",
   "pathlib",
