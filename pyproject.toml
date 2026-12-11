@@ -4,7 +4,7 @@ requires = [ "hatchling" ]
 
 [project]
 name = "fishtank"
-version = "0.3.7"
+version = "0.4.0"
 description = "A collection of tools for processing MERFISH data"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -27,6 +27,7 @@ dependencies = [
   "dask",
   "geopandas>=1.1",
   "matplotlib",
+  "numba",
   "numpy",
   "pandas",
   "pathlib",
