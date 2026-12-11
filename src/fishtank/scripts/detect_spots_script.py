@@ -118,7 +118,7 @@ def _load_reg_img(input, fov, series, reg_bit, reg_color, channels, file_pattern
         raise ValueError(f"Registration color {reg_color} not found in color usage")
     reg_img = ft.io.read_fov(input, fov, channels=channels.query("series == @series & bit == @reg_bit"),
                              z_slices=reg_z_slice,file_pattern=file_pattern)[0]
-    if reg_z_slice is None and not z_drift:
+    if isinstance(reg_z_slice, list) or (reg_z_slice is None and not z_drift):
         reg_img = reg_img.max(axis=0)
     reg_img = _remove_hot_pixels(reg_img)
     if clip_pct is not None:
@@ -199,7 +199,11 @@ def get_parser():
         "--reg_color", type=int, default=None, help="Color name for registration channel (overrides reg_bit if provided)"
     )
     parser.add_argument(
-        "--reg_z_slice", type=int, default=None, help="Z slice to use for registration (overrides z_drift if provided)"
+        "--reg_z_slice",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Z slice(s) to use for registration; several give their max projection (overrides z_drift if provided)",
     )
     parser.add_argument(
         "--reg_clip_pct", type=float, default=None, help="Percentile to clip registration image intensities"
@@ -253,7 +257,7 @@ def detect_spots(
     max_drift: int = 100,
     reg_min_intensity: int = 1000,
     reg_color: int | None = None,
-    reg_z_slice: int | None = None,
+    reg_z_slice: int | list[int] | None = None,
     reg_clip_pct: float | None = None,
     scale_factor: float | None = None,
     z_slices: list[int] | slice | None = None,
@@ -309,7 +313,9 @@ def detect_spots(
     reg_color
         Color name for registration channel (overrides reg_bit if provided).
     reg_z_slice
-        Z slice to use for registration (overrides z_drift if provided).
+        Z slice(s) to use for registration (overrides z_drift if provided). Several slices
+        give the max projection over them. If None, the max over all slices is used
+        (unless z_drift).
     reg_clip_pct
         Percentile to clip registration image intensities.
     scale_factor
@@ -332,6 +338,10 @@ def detect_spots(
     logger.info(f"fishtank version: {ft.__version__}")
     if "{input}" in color_usage:
         color_usage = color_usage.format(input=input)
+    if reg_z_slice is not None and not isinstance(reg_z_slice, int):
+        reg_z_slice = [int(z) for z in reg_z_slice]
+        if len(reg_z_slice) == 1:
+            reg_z_slice = reg_z_slice[0]
     channels = ft.io.read_color_usage(color_usage)
     if include_series is not None:
         channels = channels[channels["series"].isin(include_series)]
