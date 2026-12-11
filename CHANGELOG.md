@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning][].
 - Boolean script flags (`cellpose --gpu/--do_3D/--clear_border`, `aggregate-polygons --save_union/--flip_*`, `align-experiments --skip_fine`, `assign-spots --map_z`) used `type=bool`, so `False` turned them on. They now use `parse_bool`, which also raises on values that are not true/false, 1/0, yes/no, t/f or y/n instead of reading them as `False`.
 - `detect-spots --filter` with an skimage filter name (e.g. `gaussian`) no longer fails: the arguments were applied with `**` to the function instead of passed to it, and `gaussian` resolved to the `fishtank.filters.gaussian` module instead of `skimage.filters.gaussian`.
 - `detect-spots --z_drift true` with common bits in several series shifts each series by its (y, x) drift; it applied the (z, y) drift to the (y, x) axes.
+- Frame tables that list a (color, z) pair twice, e.g. an end-of-round bead frame at the same z as a start-of-round one, now read the first frame. The later one replaced it, so the `detect-spots` registration image (the max over the bead frames) took the end frame in place of a start bead frame.
 
 ## [0.3.7]
 

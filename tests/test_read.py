@@ -192,6 +192,21 @@ def test_read_img_frame_table_inference(dax_path, frame_table_ragged_path):
         ft.io.read_img(dax_path, frames=frame_table_ragged_path, colors=[748, 405], z_slices=[0, 1])
 
 
+def test_read_img_frame_table_repeated_frame(dax_path, tmp_path):
+    # Bead frames at 3 z, data frames, then an end-of-round bead frame at the middle z.
+    # The first frame of a (color, z) pair is read; the later repeat is ignored.
+    def write(name, last_row):
+        rows = [(477, -0.5), (477, 0.0), (477, 0.5)] + [(748, 1.0 + 0.5 * i) for i in range(21)] + [last_row]
+        path = tmp_path / name
+        path.write_text(",color,z\n" + "".join(f"{i},{c},{z}\n" for i, (c, z) in enumerate(rows)))
+        return path
+
+    expected, _ = ft.io.read_img(dax_path, frames=write("no_end.csv", (545, 0.0)), colors=[477])
+    img, attrs = ft.io.read_img(dax_path, frames=write("end.csv", (477, 0.0)), colors=[477])
+    assert attrs["z_offsets"] == [-0.5, 0.0, 0.5]
+    assert np.array_equal(img, expected)
+
+
 def test_read_color_usage(color_usage_path, img_path):
     channels = ft.io.read_color_usage(color_usage_path)
     assert channels.shape == (13, 3)
