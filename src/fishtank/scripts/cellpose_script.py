@@ -8,7 +8,7 @@ import skimage as ski
 
 import fishtank as ft
 
-from ._utils import parse_bool, parse_dict, parse_index, parse_list, parse_path
+from ._utils import parse_bool, parse_dict, parse_index, parse_int_or_str, parse_list, parse_path
 
 
 class FOVLoggerAdapter(logging.LoggerAdapter):  # noqa: D101
@@ -56,6 +56,13 @@ def get_parser():
         "--filter_args", type=parse_dict, default={}, help="Additional filter arguments (e.g., key1=val1,key2=val2)"
     )
     parser.add_argument("--gpu", type=parse_bool, default=False, help="Use GPU")
+    parser.add_argument(
+        "--reg_bit", type=str, default=None,
+        help="Bit (e.g. beads) used to register channels from different series to --ref_series (None: no registration)",
+    )
+    parser.add_argument(
+        "--ref_series", type=parse_int_or_str, default=None, help="Series whose frame the other series are shifted into"
+    )
     parser.set_defaults(func=cellpose)
     return parser
 
@@ -81,6 +88,8 @@ def cellpose(
     filter: str = None,
     filter_args: dict = None,
     gpu: bool = False,
+    reg_bit: str | None = None,
+    ref_series: str | int | None = None,
     **kwargs,
 ):
     """Segment cells using Cellpose.
@@ -127,6 +136,11 @@ def cellpose(
         Additional filter arguments (e.g., key1=val1,key2=val2).
     gpu
         Use GPU.
+    reg_bit
+        Bit used to register channels that come from different series (e.g. polyT and DAPI imaged in different
+        rounds) onto ref_series, with the same bead phase correlation as detect-spots. None skips it.
+    ref_series
+        Reference series for that registration.
     """
     # Import Cellpose
     from cellpose import core, models
@@ -148,6 +162,19 @@ def cellpose(
     img, attrs = ft.io.read_fov(input, fov, channels=channels, file_pattern=file_pattern, z_slices=z_slices)
     logger.info(f"Loaded image with shape: {img.shape}")
     logger.info(f"Loaded attrs: {attrs}")
+    # Register channels from other series onto ref_series (added by Claude, 2026-10-27; mirrors detect-spots)
+    if reg_bit is not None and ref_series is not None and channels.series.nunique() > 1:
+        from .detect_spots_script import _load_reg_img
+
+        all_channels = ft.io.read_color_usage(color_usage)
+        ref_reg = _load_reg_img(input, fov, ref_series, reg_bit, None, all_channels, file_pattern)
+        for i, s in enumerate(channels.series.values):
+            if s == ref_series:
+                continue
+            reg = _load_reg_img(input, fov, s, reg_bit, None, all_channels, file_pattern)
+            drift = ski.registration.phase_cross_correlation(ref_reg, reg)[0].astype(int)
+            logger.info(f"Shifting {channels.bit.values[i]} ({s}) by {drift} px onto {ref_series}")
+            img[i] = np.roll(img[i], shift=drift[:2], axis=(-2, -1))
     # Correct illumination
     if corrections is not None:
         logger.info(f"Correcting illumination with {corrections}")

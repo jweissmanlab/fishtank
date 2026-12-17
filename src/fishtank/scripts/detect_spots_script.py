@@ -228,6 +228,12 @@ def get_parser():
         default=0,
         help="Number of z-slices above/below each spot to include in intensity quantification",
     )
+    parser.add_argument(
+        "--corrections",
+        type=parse_path,
+        default=None,
+        help="Illumination corrections directory; applied to detection and quantified channels (not registration)",
+    )
     parser.set_defaults(func=detect_spots)
     return parser
 
@@ -260,6 +266,7 @@ def detect_spots(
     common_norm: bool = False,
     common_norm_pct: float = 99.9,
     spot_z_radius: int = 0,
+    corrections: str | Path | None = None,
     **kwargs,
 ):
     """Detect spots in an image and quantify their intensity.
@@ -325,6 +332,9 @@ def detect_spots(
     spot_z_radius
         Number of z-slices above and below each spot's z to include when quantifying intensities.
         0 (default) uses only the spot's z-slice.
+    corrections
+        Illumination corrections directory (fishtank.correct.illumination). Applied to the detection and
+        quantified channels, not to the registration channel. None skips the correction (previous behavior).
     """
     # Setup
     logger = logging.getLogger("detect_spots")
@@ -341,6 +351,9 @@ def detect_spots(
     logger.info(f"Loading reference series {ref_series}")
     ref_channels = channels.query("series == @ref_series & bit not in @reg_bit and bit not in @exclude_bits")
     ref_img, ref_attr = ft.io.read_fov(input, fov, channels=ref_channels, file_pattern=file_pattern, z_slices=z_slices)
+    if corrections is not None:  # added by Claude, 2026-10-15
+        logger.info(f"Correcting illumination with {corrections}")
+        ref_img = ft.correct.illumination(ref_img, ref_channels.color.values, corrections)
     # Warn if the requested scale_factor disagrees with the objective resolution in the XML metadata.
     xml_resolution = ref_attr.get("micron_per_pixel")
     if scale_factor is not None and xml_resolution is not None and not np.isclose(scale_factor, xml_resolution, atol=1e-4):
@@ -370,6 +383,8 @@ def detect_spots(
                 img, _ = ft.io.read_fov(
                     input, fov, channels=series_channels, file_pattern=file_pattern, z_slices=z_slices
                 )
+                if corrections is not None:  # added by Claude, 2026-12-15 (common_norm branch)
+                    img = ft.correct.illumination(img, series_channels.color.values, corrections)
                 series_reg_img = _load_reg_img(
                     input, fov, series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct
                 )
@@ -394,6 +409,8 @@ def detect_spots(
             for series, series_channels in channels.query("bit in @common_bits").groupby("series", sort=False):
                 logger.info(f"Loading series {series}")
                 img, _ = ft.io.read_fov(input, fov, channels=series_channels, file_pattern=file_pattern, z_slices=z_slices)
+                if corrections is not None:  # added by Claude, 2026-10-15
+                    img = ft.correct.illumination(img, series_channels.color.values, corrections)
                 series_reg_img = _load_reg_img(input, fov, series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct)
                 drift = ski.registration.phase_cross_correlation(reg_img, series_reg_img)[0].astype(int)
                 logger.info(f"Series drift: {drift}")
@@ -429,6 +446,8 @@ def detect_spots(
         img, series_attr = ft.io.read_fov(input, fov, channels=series_channels, file_pattern=file_pattern, z_slices=z_slices)
         if img.ndim == 3:  # (Z, Y, X)
             img = img[np.newaxis, ...]
+        if corrections is not None:  # added by Claude, 2026-10-15
+            img = ft.correct.illumination(img, series_channels.color.values, corrections)
         channel_max = img.max(axis=(1, 2, 3))
         filtered_channels.loc[filtered_channels.series == series, "max_intensity"] = channel_max
         # Get the drift

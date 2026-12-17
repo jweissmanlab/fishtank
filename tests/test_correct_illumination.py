@@ -7,7 +7,8 @@ def test_correct_illumination(img, channels, corr_path):
     corrected = ft.correct.illumination(img, colors=channels["color"], corr_path=corr_path)
     assert corrected.shape == img.shape
     assert corrected.dtype == img.dtype
-    assert corrected.max() == 65313
+    # 145 test pixels exceed 65535 after correction; they now saturate instead of wrapping (old value 65313)
+    assert corrected.max() == 65535
 
 
 def test_correct_illumination_shapes(img, corr_path):

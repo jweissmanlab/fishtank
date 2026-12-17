@@ -55,4 +55,8 @@ def illumination(
             corrected[color_idx, :] = img[color_idx, :] / color_corr
         else:
             corrected = img / color_corr
+    # Clip before casting back (Claude, 2026-10-15): dividing by a profile < 1 can exceed the dtype max, and a
+    # plain astype(uint16) wraps those pixels around to dim values.
+    if np.issubdtype(dtype, np.integer):
+        corrected = np.clip(corrected, 0, np.iinfo(dtype).max)
     return corrected.astype(dtype)
