@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import re
@@ -216,6 +217,213 @@ def read_zarr(path: str | pathlib.Path, frames: int | list = None) -> np.ndarray
     return img
 
 
+# ND2 support added by Claude, 2026-12-15. Follows ChromAn's file_io.nd2_process.Nd2Processer: channels are the
+# first number in each channel name and are found by channel.index, z positions come from the nd2 Z coordinates,
+# the stage position from SLxPictureMetadata, and the scope orientation (transpose, then flip_horizontal, then
+# flip_vertical) from a MERlin microscope json (e.g. Weissman_MERFISH_Scripts/merlin_parameters/microscope/
+# nikon_60x.json), as Nd2Processer._transform_by_microscope_param applies it. Axis handling and the optional
+# import follow morgana.io.images.read_nd2.
+_ND2_IMAGE_AXES = ("Z", "C", "Y", "X")
+_default_microscope_params = None
+
+
+def _import_nd2():
+    try:
+        import nd2
+    except ImportError as err:  # pragma: no cover - optional dependency
+        raise ImportError("reading .nd2 files needs the 'nd2' package: pip install fishtank[nd2]") from err
+    return nd2
+
+
+def _load_microscope_params(params: dict | str | pathlib.Path | None) -> dict | None:
+    if params is None or isinstance(params, dict):
+        return params
+    with open(params) as f:
+        return json.load(f)
+
+
+def set_microscope_params(params: dict | str | pathlib.Path | None) -> None:
+    """Set the microscope orientation used for ``.nd2`` files when ``read_img`` is not given one.
+
+    Parameters
+    ----------
+    params
+        A MERlin microscope json (path or dict) with ``transpose``, ``flip_horizontal`` and ``flip_vertical``,
+        e.g. ``nikon_60x.json``. None goes back to no transform.
+    """
+    global _default_microscope_params
+    _default_microscope_params = _load_microscope_params(params)
+
+
+def _check_nd2_sizes(path: pathlib.Path, sizes: dict) -> None:
+    """Raise if an nd2 file has axes other than Z, C, Y and X (e.g. several positions or time points)."""
+    extra = {a: n for a, n in sizes.items() if a not in _ND2_IMAGE_AXES and n > 1}
+    if extra:
+        raise ValueError(f"{path}: nd2 axes {extra} are not supported; save one position and time point per file")
+
+
+def _nd2_laser_lines(f) -> dict:
+    """Active laser line (nm) of each channel, read from the NIS description text, keyed by channel name.
+
+    Each plane block reads like ``Plane #1:\\n Name: 60x CY5 ... Line:6; ExW:640; Power:100.0; On``.
+    Added by Claude, 2026-12-17, for channels named by dye (e.g. ``60x CY5``) with no excitation wavelength.
+    """
+    try:
+        description = (getattr(f, "text_info", None) or {}).get("description", "") or ""
+    except Exception:  # pragma: no cover - text_info parsing errors in old files
+        return {}
+    lines = {}
+    for block in re.split(r"Plane #\d+:", description)[1:]:
+        name = re.search(r"Name:\s*(.+)", block)
+        active = re.findall(r"ExW:\s*([0-9]+)[^\n]*\bOn\b", block)
+        if name and active:
+            lines[name.group(1).strip()] = int(active[0])
+    return lines
+
+
+def _nd2_channels(f) -> tuple[list[int], list[int]]:
+    """Colors and C-axis indices of an open nd2 file, as Nd2Processer._load_metadata reads them.
+
+    The color is the first wavelength-like number (3 digits, 300-999) in the channel name, so ``"748"`` and
+    ``"60x 748"`` give 748 while the ``60`` of ``60x`` and the ``5`` of ``CY5`` are skipped. Names without one
+    (e.g. ``60x CY5``) fall back to the excitation wavelength, then to the active laser line in the NIS
+    description. Changed by Claude, 2026-12-17: Nd2Processer takes the first number of any length.
+    """
+    channels = f.metadata.channels or []
+    if not channels:
+        return [0], [0]
+    colors = []
+    laser_lines = None
+    for channel in channels:
+        name = channel.channel.name or ""
+        match = re.search(r"(?<![0-9])[3-9][0-9]{2}(?![0-9])", name)
+        if match:
+            colors.append(int(match.group()))
+            continue
+        if getattr(channel.channel, "excitationLambdaNm", None):
+            colors.append(int(round(channel.channel.excitationLambdaNm)))
+            continue
+        if laser_lines is None:
+            laser_lines = _nd2_laser_lines(f)
+        if name.strip() in laser_lines:
+            colors.append(laser_lines[name.strip()])
+        else:
+            raise ValueError(f"Cannot get a color from nd2 channel name {name!r}")
+    return colors, [int(channel.channel.index) for channel in channels]
+
+
+def read_nd2_metadata(path: str | pathlib.Path, microscope_params: dict | str | pathlib.Path | None = None) -> dict:
+    """Read the attributes of a Nikon ``.nd2`` file in the form :func:`read_xml` returns them.
+
+    Parameters
+    ----------
+    path
+        Path to the ``.nd2`` file.
+    microscope_params
+        MERlin microscope json (path or dict) giving ``transpose``, ``flip_horizontal`` and ``flip_vertical``.
+        None uses the one set with :func:`set_microscope_params`, else no transform.
+
+    Returns
+    -------
+    attrs
+        a dictionary with ``colors`` (the wavelength in each channel name, e.g. ``"730"`` -> 730, else the
+        excitation or laser line, e.g. ``"60x CY5"`` -> 640),
+        ``z_offsets`` (the nd2 Z coordinates in microns, starting at 0), ``micron_per_pixel``, ``x_pixels``,
+        ``y_pixels``, ``stage_position`` (stage x, y in microns), ``number_frames`` and the orientation flags.
+    """
+    nd2 = _import_nd2()
+    path = pathlib.Path(path)
+    params = _load_microscope_params(microscope_params)
+    if params is None:
+        params = _default_microscope_params or {}
+    with nd2.ND2File(str(path)) as f:
+        sizes = dict(f.sizes)
+        _check_nd2_sizes(path, sizes)
+        colors, _ = _nd2_channels(f)
+        n_z = sizes.get("Z", 1)
+        try:  # Nd2Processer._FindChannelZpositions
+            z_offsets = [float(z) for z in f._expand_coords()["Z"]]
+        except (AttributeError, KeyError, TypeError):
+            z_step = f.voxel_size().z if n_z > 1 else 0.0
+            z_offsets = [i * z_step for i in range(n_z)]
+        try:  # Nd2Processer._FindGlobalPosition
+            pos = f.unstructured_metadata()["ImageMetadataSeqLV|0"]["SLxPictureMetadata"]
+            stage_position = [
+                float(next(v for k, v in pos.items() if "XPos" in k)),
+                float(next(v for k, v in pos.items() if "YPos" in k)),
+            ]
+        except (AttributeError, KeyError, TypeError, StopIteration):
+            stage = f.frame_metadata(0).channels[0].position.stagePositionUm
+            stage_position = [float(stage.x), float(stage.y)]
+        micron_per_pixel = float(f.voxel_size().x)
+    if len(set(colors)) != len(colors):
+        raise ValueError(f"{path}: nd2 channel names give repeated colors {colors}")
+    if sizes.get("C", 1) != len(colors) or len(z_offsets) != n_z:
+        raise ValueError(f"{path}: nd2 sizes {sizes} do not match {len(colors)} channels and {len(z_offsets)} z")
+    return {
+        "micron_per_pixel": micron_per_pixel,
+        "flip_horizontal": bool(params.get("flip_horizontal", False)),
+        "flip_vertical": bool(params.get("flip_vertical", False)),
+        "transpose": bool(params.get("transpose", False)),
+        "x_pixels": sizes["X"],
+        "y_pixels": sizes["Y"],
+        "stage_position": stage_position,
+        "number_frames": n_z * len(colors),
+        "z_offsets": z_offsets,
+        "z_positions": [z for z in z_offsets for _ in colors],
+        "colors": colors,
+    }
+
+
+def read_nd2(path: str | pathlib.Path, frames: int | list = None) -> np.ndarray:
+    """Read frames of a Nikon ``.nd2`` file, without the microscope transform.
+
+    Frames are numbered as in a HAL ``.dax`` movie, z-plane by z-plane with the colors of each plane in
+    metadata channel order (frame ``z * n_colors + c``), which is the order :func:`read_img` and frame tables
+    use. (morgana and MERlin number ``.nd2`` frames color by color instead.) Only the z-planes holding the
+    requested frames are read from disk.
+
+    Parameters
+    ----------
+    path
+        Path to the ``.nd2`` file.
+    frames
+        Indices of frames to read. If None, all frames are read.
+
+    Returns
+    -------
+    img
+        a numpy array with shape (F, Y, X) where F is the number of frames.
+    """
+    nd2 = _import_nd2()
+    path = pathlib.Path(path)
+    with nd2.ND2File(str(path)) as f:
+        sizes = dict(f.sizes)
+        _check_nd2_sizes(path, sizes)
+        _, channel_indices = _nd2_channels(f)
+        arr = f.to_dask()
+        axes = list(sizes)
+        # drop singleton axes that are not Z, C, Y or X, then add missing Z/C and order as (Z, C, Y, X)
+        arr = arr[tuple(slice(None) if a in _ND2_IMAGE_AXES else 0 for a in axes)]
+        axes = [a for a in axes if a in _ND2_IMAGE_AXES]
+        for a in ("Z", "C"):
+            if a not in axes:
+                arr = arr[np.newaxis]
+                axes = [a, *axes]
+        arr = arr.transpose([axes.index(a) for a in _ND2_IMAGE_AXES])
+        if channel_indices != list(range(arr.shape[1])):
+            arr = arr[:, channel_indices]  # metadata channel order, as Nd2Processer indexes by channel.index
+        stack = arr.reshape(-1, *arr.shape[-2:])
+        if frames is None:
+            return np.asarray(stack.compute())
+        if isinstance(frames, int):
+            frames = [frames]
+        frames = np.asarray(frames, dtype=int)
+        if frames.size and (frames.min() < 0 or frames.max() >= stack.shape[0]):
+            raise ValueError(f"Frame indices {frames.tolist()} are out of bounds")
+        return np.asarray(stack[frames].compute())
+
+
 def _reconstruct_sparse_frame_map(
     z_positions: list[float],
     color_order: np.ndarray,
@@ -341,6 +549,7 @@ def read_img(
     color_order: list = None,
     frames: str | pathlib.Path = None,
     plugin: str = None,
+    microscope_params: dict | str | pathlib.Path = None,
     **plugin_args,
 ) -> tuple[np.ndarray, dict]:
     """Read image file.
@@ -366,6 +575,9 @@ def read_img(
         When provided, overrides XML-based frame metadata for color/z mapping.
     plugin
         Name of skimage plugin used to load image if not dax format.
+    microscope_params
+        For ``.nd2`` files: MERlin microscope json (path or dict) with ``transpose``, ``flip_horizontal`` and
+        ``flip_vertical``. None uses :func:`set_microscope_params`, else no transform.
     plugin_args
         Passed to the given plugin
 
@@ -395,6 +607,11 @@ def read_img(
         if "colors" in attrs.keys():
             color_order = np.array(attrs["colors"])
             n_colors = len(attrs["colors"])
+    elif suffix == ".nd2":  # metadata is inside the file (added by Claude, 2026-12-15)
+        attrs = read_nd2_metadata(path, microscope_params)
+        z_max = len(attrs["z_offsets"])
+        color_order = np.array(attrs["colors"])
+        n_colors = len(color_order)
     else:
         attrs = {}
     # If frame table provided, override color/z metadata
@@ -537,6 +754,8 @@ def read_img(
             img = read_dax(path, shape=shape, frames=frame_indices, **plugin_args)
         elif suffix == ".zarr":
             img = read_zarr(path, frames=frame_indices)
+        elif suffix == ".nd2":
+            img = read_nd2(path, frames=frame_indices)
         else:
             raw = ski.io.imread(path, plugin=plugin, **plugin_args)
             img = raw[frame_indices]
@@ -556,6 +775,8 @@ def read_img(
             img = read_dax(path, shape=shape, frames=frame_indices, **plugin_args)
         elif suffix == ".zarr":
             img = read_zarr(path, frames=frame_indices)
+        elif suffix == ".nd2":
+            img = read_nd2(path, frames=frame_indices)
         elif suffix in [".tif", ".tiff"] and plugin is None:
             with tiff.TiffFile(path) as tif:
                 pages = tif.pages
@@ -578,13 +799,13 @@ def read_img(
     # Apply transpose and flip operations
     # .zarr movies store raw camera frames in the same layout as .dax (HAL writes
     # both), so they follow the dax transpose-then-flip ordering, not the tif one.
-    if suffix in (".dax", ".zarr") and attrs.get("transpose", False):
+    if suffix in (".dax", ".zarr", ".nd2") and attrs.get("transpose", False):
         img = img.swapaxes(-1, -2)
     if attrs.get("flip_horizontal", False):
         img = np.flip(img, axis=-1)
     if attrs.get("flip_vertical", False):
         img = np.flip(img, axis=-2)
-    if suffix not in (".dax", ".zarr") and attrs.get("transpose", False):  # transpose second for tif image
+    if suffix not in (".dax", ".zarr", ".nd2") and attrs.get("transpose", False):  # transpose second for tif image
         img = img.swapaxes(-1, -2)
     # Z-project image if necessary
     if z_project:
@@ -629,6 +850,7 @@ def read_fov(
     z_slices: list = None,
     z_project: bool = False,
     ref_series: int | str = None,
+    microscope_params: dict | str | pathlib.Path = None,
 ) -> tuple[np.ndarray, dict]:
     """Read FOV from MERFISH experiment.
 
@@ -650,6 +872,8 @@ def read_fov(
         List of z-slice indices to read.
     z_project
         If True, z-project the image.
+    microscope_params
+        For ``.nd2`` files: MERlin microscope json (path or dict) giving the orientation; see :func:`read_img`.
 
     Returns
     -------
@@ -669,7 +893,9 @@ def read_fov(
             file_pattern = determine_fov_format(path, fov=fov, series=series[0], file_pattern=file_pattern)
         for s in series:
             file = path / file_pattern.format(series=s, fov=fov).format(fov=fov)
-            img, attr = read_img(file, z_slices=z_slices, z_project=z_project, colors=colors)
+            img, attr = read_img(
+                file, z_slices=z_slices, z_project=z_project, colors=colors, microscope_params=microscope_params
+            )
             imgs.append(img)
             attrs.append(attr)
     # Load images given channels df
@@ -693,6 +919,7 @@ def read_fov(
                 z_slices=z_slices,
                 z_project=z_project,
                 frames=frame_table,
+                microscope_params=microscope_params,
             )
             imgs.append(img)
             attrs.append(attr)

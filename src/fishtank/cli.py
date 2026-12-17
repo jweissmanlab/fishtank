@@ -60,10 +60,24 @@ def main():
         "mosaic", parents=[scripts.mosaic_script.get_parser()], help="Create a mosaic from a set of image files"
     )
 
+    # Orientation of .nd2 images (MERlin microscope json), set once for every read (added by Claude, 2026-12-15)
+    for command in ["cellpose", "align-experiments", "detect-spots", "decode-psf", "mosaic"]:
+        subparsers.choices[command].add_argument(
+            "--microscope_params",
+            type=str,
+            default=None,
+            help="MERlin microscope json (transpose, flip_horizontal, flip_vertical) applied to .nd2 images",
+        )
+
     # Parse arguments and dispatch the function
     args = parser.parse_args()
     func = args.func
     kwargs = vars(args)
+    microscope_params = kwargs.pop("microscope_params", None)
+    if microscope_params is not None:
+        from fishtank.io import set_microscope_params
+
+        set_microscope_params(microscope_params)
     func(**kwargs)
 
 

@@ -15,6 +15,9 @@
     io.list_fovs
     io.read_dax
     io.read_zarr
+    io.read_nd2
+    io.read_nd2_metadata
+    io.set_microscope_params
     io.read_xml
     io.read_color_usage
 

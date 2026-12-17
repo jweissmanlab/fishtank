@@ -60,6 +60,10 @@ optional-dependencies.doc = [
   "sphinxcontrib-bibtex>=1",
   "sphinxext-opengraph",
 ]
+optional-dependencies.nd2 = [
+  # reading Nikon .nd2 files
+  "nd2",
+]
 optional-dependencies.test = [
   "coverage",
   "pytest",
