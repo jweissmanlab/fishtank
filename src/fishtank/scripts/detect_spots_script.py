@@ -126,6 +126,18 @@ def _load_reg_img(input, fov, series, reg_bit, reg_color, channels, file_pattern
     return reg_img
 
 
+def _series_drift(reg_img, series_reg_img, normalization="phase"):
+    """Integer drift that moves a series' registration image onto the reference one.
+
+    ``normalization="none"`` (added by Claude, 2026-12-17): plain cross-correlation. Phase normalization
+    whitens the spectrum, so a camera's fixed stripe pattern (identical in every frame, e.g. the Hamamatsu
+    Fusion on the Nikon confocal) can outweigh sparse beads and pin the drift at 0.
+    """
+    norm = None if str(normalization).lower() == "none" else normalization
+    shift = ski.registration.phase_cross_correlation(reg_img, series_reg_img, normalization=norm)[0]
+    return np.rint(shift).astype(int)
+
+
 def _filter_stack(filter, img):
     """Apply a 2D filter to each z-slice of a (Z, Y, X) image."""
     return ski.util.apply_parallel(filter, img, chunks=(1, img.shape[1], img.shape[2]), dtype=img.dtype, channel_axis=0)
@@ -205,6 +217,13 @@ def get_parser():
         "--reg_clip_pct", type=float, default=None, help="Percentile to clip registration image intensities"
     )
     parser.add_argument(
+        "--reg_normalization",
+        type=str,
+        default="phase",
+        choices=["phase", "none"],
+        help="Cross-correlation normalization for registration; 'none' if a camera fixed pattern pins drift at 0",
+    )
+    parser.add_argument(
         "--scale_factor", type=float, default=None, help="Factor to convert pixel coordinates to microns. If None, will use micron_per_pixel from image metadata"
     )
     parser.add_argument(
@@ -261,6 +280,7 @@ def detect_spots(
     reg_color: int | None = None,
     reg_z_slice: int | None = None,
     reg_clip_pct: float | None = None,
+    reg_normalization: str = "phase",
     scale_factor: float | None = None,
     z_slices: list[int] | slice | None = None,
     common_norm: bool = False,
@@ -319,6 +339,9 @@ def detect_spots(
         Z slice to use for registration (overrides z_drift if provided).
     reg_clip_pct
         Percentile to clip registration image intensities.
+    reg_normalization
+        ``"phase"`` (default) or ``"none"``: normalization of the registration cross-correlation. Use ``"none"``
+        when a camera fixed pattern pins the drift at 0 (added by Claude, 2026-12-17).
     scale_factor
         Factor to convert pixel coordinates to microns. If None, will use micron_per_pixel from image metadata.
     z_slices
@@ -388,7 +411,7 @@ def detect_spots(
                 series_reg_img = _load_reg_img(
                     input, fov, series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct
                 )
-                drift = ski.registration.phase_cross_correlation(reg_img, series_reg_img)[0].astype(int)
+                drift = _series_drift(reg_img, series_reg_img, reg_normalization)
                 logger.info(f"Series drift: {drift}")
             if img.ndim == 3:  # (Z, Y, X)
                 img = img[np.newaxis, ...]
@@ -412,7 +435,7 @@ def detect_spots(
                 if corrections is not None:  # added by Claude, 2026-10-15
                     img = ft.correct.illumination(img, series_channels.color.values, corrections)
                 series_reg_img = _load_reg_img(input, fov, series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct)
-                drift = ski.registration.phase_cross_correlation(reg_img, series_reg_img)[0].astype(int)
+                drift = _series_drift(reg_img, series_reg_img, reg_normalization)
                 logger.info(f"Series drift: {drift}")
                 img = np.roll(img, shift=drift[-2:], axis=(-2, -1))  # apply drift correction
                 common_img.append(img.max(axis=0))  # (Z, Y, X)
@@ -452,7 +475,7 @@ def detect_spots(
         filtered_channels.loc[filtered_channels.series == series, "max_intensity"] = channel_max
         # Get the drift
         series_reg_img = _load_reg_img(input, fov, series, reg_bit, reg_color, channels, file_pattern, reg_z_slice, z_drift, reg_clip_pct)
-        drift = ski.registration.phase_cross_correlation(reg_img, series_reg_img)[0].astype(int)
+        drift = _series_drift(reg_img, series_reg_img, reg_normalization)
         if z_drift:
             if np.abs(drift[0] - current_drift[0]) > 3:
                 logger.warning(f"Large z drift detected: {drift[0]}. Using previous z drift: {current_drift[0]}")
