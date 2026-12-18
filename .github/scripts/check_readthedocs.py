@@ -17,10 +17,16 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 API = "https://readthedocs.org/api/v3/projects/{project}/builds/"
+# Read the Docs answers Python's default User-Agent ("Python-urllib/3.x") with 403 Forbidden.
+USER_AGENT = "fishtank-docs-check (+https://github.com/jweissmanlab/fishtank)"
+
+
+def _open(url: str):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=30)
 
 
 def _get_json(url: str) -> dict:
-    with urllib.request.urlopen(url, timeout=30) as response:
+    with _open(url) as response:
         return json.load(response)
 
 
@@ -106,7 +112,7 @@ def main() -> int:
 
     docs_url = build["urls"]["documentation"]
     try:
-        with urllib.request.urlopen(docs_url, timeout=30) as response:
+        with _open(docs_url) as response:
             status = response.status
     except urllib.error.URLError as error:
         print(f"Build succeeded but {docs_url} did not load: {error}")
