@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning][].
 
 - Support for reading `.zarr` movies via a new `read_zarr` function, wired into `read_img`/`read_fov`. Reads the Zhuang-lab HAL / `storm-control` Zarr format (a directory store with a single `(F, Y, X)` uint16 array named `data`) and returns frames in the same orientation as `.dax`.
 - `fishtank.correct.stitching`: stitch a FOV grid from neighbour overlaps (phase correlation per edge, per-direction outlier rejection, displacement affine, least-squares positions with an affine prior, held-out validation). Ported from MERlin's `globalpositions`.
+- `fishtank plot-drift` (`fishtank.pl.plot_drift`): optional drift QC figure from the per-series `x_drift`/`y_drift` that `detect-spots` already writes to `channels_{fov}.csv`: x vs y drift by round, a histogram of drift distance, and a FOV x round heatmap of distance minus the median. Run it once after all `detect-spots` jobs; `detect-spots` itself is unchanged and makes no plots.
 
 ### Changed
 

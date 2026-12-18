@@ -1,4 +1,5 @@
 import logging
+import os
 
 import numpy as np
 import pytest
@@ -37,6 +38,8 @@ def test_detect_spots_3d(caplog):
     assert "Detected 100 spots" in caplog.text
     assert "Series drift: [0 0 0]" in caplog.text
     assert "Saving results in tests/output/spots" in caplog.text
+    # Drift QC plots are opt-in (fishtank plot-drift); detect-spots does not make them
+    assert not os.path.exists("tests/output/spots/drift_qc.png")
 
 
 def test_detect_spots_scale_factor_mismatch_warns(caplog):
