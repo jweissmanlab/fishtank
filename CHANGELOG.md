@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning][].
 - `detect-spots --common_norm` filters and normalizes each common bit (at `--common_norm_pct`) before the max projection, so every bit contributes equally, and `--spot_z_radius` includes that many z-slices above and below each spot in its intensities.
 
 - Support for reading `.zarr` movies via a new `read_zarr` function, wired into `read_img`/`read_fov`. Reads the Zhuang-lab HAL / `storm-control` Zarr format (a directory store with a single `(F, Y, X)` uint16 array named `data`) and returns frames in the same orientation as `.dax`.
+- `fishtank.correct.stitching`: stitch a FOV grid from neighbour overlaps (phase correlation per edge, per-direction outlier rejection, displacement affine, least-squares positions with an affine prior, held-out validation). Ported from MERlin's `globalpositions`.
 
 ### Changed
 
