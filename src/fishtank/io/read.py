@@ -306,6 +306,7 @@ def _read_frame_table(path: str | pathlib.Path) -> tuple[np.ndarray, list[float]
     path
         Path to frame table CSV with an index column (frame index) and columns 'color' and 'z'.
         Rows with NaN color are treated as blank frames and skipped.
+        If a (color, z) pair appears more than once, its first frame is used.
 
     Returns
     -------
@@ -328,7 +329,8 @@ def _read_frame_table(path: str | pathlib.Path) -> tuple[np.ndarray, list[float]
     for frame_idx, row in ft.iterrows():
         c = int(row["color"])
         zi = z_index_of[float(row["z"])]
-        cz_to_frame[(c, zi)] = int(frame_idx)
+        # A repeated (color, z), e.g. an end-of-round bead frame, keeps the first frame.
+        cz_to_frame.setdefault((c, zi), int(frame_idx))
     return color_order, z_offsets, cz_to_frame, n_rows
 
 

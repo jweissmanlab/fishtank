@@ -143,3 +143,35 @@ def test_get_filter_skimage_by_name():
 
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
+
+
+def test_load_reg_img_z_slice_list(monkeypatch):
+    # A list of reg_z_slice gives the max over those slices; a single int is unchanged.
+    monkeypatch.setattr(ft.scripts.detect_spots_script, "_remove_hot_pixels", lambda img: img)
+    load = ft.scripts.detect_spots_script._load_reg_img
+    channels = ft.io.read_color_usage("./tests/data/merfish/color_usage.csv")
+    args = ("./tests/data/merfish", 0, "H0R1", "beads", None, channels, "{series}/Conv_zscan_{fov}.dax")
+    z0, z2 = load(*args, reg_z_slice=0), load(*args, reg_z_slice=2)
+    assert z0.ndim == 2
+    assert np.array_equal(load(*args, reg_z_slice=[0, 2]), np.maximum(z0, z2))
+
+
+def test_reg_z_slice_parses_one_or_more_ints():
+    parser = ft.scripts.detect_spots_script.get_parser()
+    base = ["-i", "in", "--fov", "0", "--ref_series", "H0R1", "--common_bits", "r52"]
+    assert parser.parse_args(base).reg_z_slice is None
+    assert parser.parse_args(base + ["--reg_z_slice", "1"]).reg_z_slice == [1]
+    assert parser.parse_args(base + ["--reg_z_slice", "0", "1", "2"]).reg_z_slice == [0, 1, 2]
+
+
+def test_detect_spots_reg_z_slice_list(caplog):
+    parser = ft.scripts.detect_spots_script.get_parser()
+    args = parser.parse_args(
+        ["-i", "./tests/data/merfish", "-o", "./tests/output/spots_reg_z", "--fov", "0", "--ref_series", "H0R1",
+         "--common_bits", "r52,r53", "--reg_z_slice", "0", "2"]
+    )
+    with caplog.at_level(logging.INFO):
+        kwargs = vars(args)
+        kwargs.pop("func")
+        ft.scripts.detect_spots(**kwargs)
+    assert "Series drift: [0 0]" in caplog.text
