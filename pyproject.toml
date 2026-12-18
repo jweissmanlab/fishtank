@@ -65,7 +65,7 @@ optional-dependencies.test = [
   "pytest",
 ]
 # https://docs.pypi.org/project_metadata/#project-urls
-urls.Documentation = "https://fishtank.readthedocs.io/"
+urls.Documentation = "https://fishtank-jsw.readthedocs.io/"
 urls.Homepage = "https://github.com/jweissmanlab/fishtank"
 urls.Source = "https://github.com/jweissmanlab/fishtank"
 

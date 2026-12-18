@@ -1,9 +1,14 @@
 # https://docs.readthedocs.io/en/stable/config-file/v2.html
 version: 2
 build:
-  os: ubuntu-20.04
+  # ubuntu-20.04 is no longer offered by Read the Docs; configs that ask for it fail validation.
+  os: ubuntu-24.04
   tools:
-    python: "3.10"
+    python: "3.12"
+  jobs:
+    pre_install:
+      # CPU-only torch (needed by cellpose) instead of the multi-GB CUDA build; torchvision from the same index.
+      - python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 sphinx:
   configuration: docs/conf.py
   # disable this for more lenient docs builds

@@ -1,0 +1,52 @@
+name: Docs
+
+# build:       builds the Sphinx docs on every pull request and push to main, installed the same way as
+#              .readthedocs.yaml, so a change that breaks the docs fails before it is merged.
+# readthedocs: after a push to main, waits for Read the Docs (which builds main itself, through its
+#              GitHub webhook) to build that commit, and fails if the build fails or the docs do not load.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  READTHEDOCS_PROJECT: fishtank-jsw
+
+jobs:
+  build:
+    name: Build docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12" # same as .readthedocs.yaml
+          cache: "pip"
+          cache-dependency-path: "**/pyproject.toml"
+      - name: Install dependencies (as in .readthedocs.yaml)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install ".[doc]"
+      - name: Build HTML
+        run: |
+          python -m sphinx -T -b html -d docs/_build/doctrees -D language=en docs docs/_build/html
+
+  readthedocs:
+    name: Read the Docs deploy
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for the Read the Docs build of this commit
+        run: |
+          python .github/scripts/check_readthedocs.py --project "$READTHEDOCS_PROJECT" --commit "$GITHUB_SHA"
