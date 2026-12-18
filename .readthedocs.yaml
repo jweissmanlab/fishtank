@@ -7,6 +7,9 @@ build:
     python: "3.12"
   jobs:
     pre_install:
+      # Read the Docs' pip is too old for some wheels on the PyTorch index (it rejects their metadata and
+      # falls back to building from source), so upgrade it first, as the GitHub workflows do.
+      - python -m pip install --upgrade pip
       # CPU-only torch (needed by cellpose) instead of the multi-GB CUDA build; torchvision from the same index.
       - python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 sphinx:
