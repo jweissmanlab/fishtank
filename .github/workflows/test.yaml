@@ -1,12 +1,14 @@
 name: Test
 
+# Runs the test suite on every pull request to main and every push to main.
+# There is deliberately no `schedule:` trigger: GitHub disables workflows with a schedule after
+# 60 days without repository activity, which also turns off their push and pull_request triggers.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    - cron: "0 5 1,15 * *"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,6 +17,9 @@ concurrency:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # Pre-release dependencies are an early warning only; they do not fail the PR.
+    continue-on-error: ${{ matrix.pip-flags == '--pre' }}
     defaults:
       run:
         shell: bash -e {0} # -e to fail on error
@@ -34,10 +39,6 @@ jobs:
 
     name: ${{ matrix.name }} Python ${{ matrix.python }}
 
-    env:
-      OS: ${{ matrix.os }}
-      PYTHON: ${{ matrix.python }}
-
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python }}
@@ -47,21 +48,20 @@ jobs:
           cache: "pip"
           cache-dependency-path: "**/pyproject.toml"
 
-      - name: Install test dependencies
-        run: |
-          python -m pip install --upgrade pip wheel
       - name: Install dependencies
         run: |
-          pip install ${{ matrix.pip-flags }} ".[dev,test]"
+          python -m pip install --upgrade pip wheel
+          # CPU-only torch (needed by cellpose): much smaller and faster to install than the default CUDA build.
+          # torchvision must come from the same index, or its compiled ops do not match torch.
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install ${{ matrix.pip-flags }} ".[test]"
       - name: Test
         env:
           MPLBACKEND: agg
-          PLATFORM: ${{ matrix.os }}
-          DISPLAY: :42
+        # Tests marked @pytest.mark.slow (cellpose models, deconwolf, long pipelines) are skipped: they only run
+        # with --runslow, which CI does not pass. --durations lists the slowest tests so new slow ones stand out.
         run: |
-          coverage run -m pytest -v --color=yes
+          coverage run -m pytest -v --color=yes --durations=10
       - name: Report coverage
         run: |
           coverage report
-      - name: Upload coverage
-        uses: codecov/codecov-action@v3

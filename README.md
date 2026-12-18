@@ -44,7 +44,7 @@ If you found a bug, please use the [issue tracker][].
 [mambaforge]: https://github.com/conda-forge/miniforge#mambaforge
 [scverse discourse]: https://discourse.scverse.org/
 [issue tracker]: https://github.com/jweissmanlab/fishtank/issues
-[tests]: https://github.com/jweissmanlab/fishtank/actions/workflows/test.yml
+[tests]: https://github.com/jweissmanlab/fishtank/actions/workflows/test.yaml
 [documentation]: https://fishtank-jsw.readthedocs.io
 [changelog]: https://fishtank-jsw.readthedocs.io/en/latest/changelog.html
 [api documentation]: https://fishtank-jsw.readthedocs.io/en/latest/api.html
