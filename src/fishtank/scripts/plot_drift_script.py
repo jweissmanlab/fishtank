@@ -2,6 +2,7 @@ import argparse
 import glob
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import pandas as pd
 
 import fishtank as ft
@@ -62,6 +63,9 @@ def plot_drift(
 
     fishtank plot-drift -i spots
 
+    Optional QC step: detect-spots does not make this figure. Run this command once all
+    detect-spots jobs have finished, since the figure combines every FOV's channels_{fov}.csv.
+
     Parameters
     ----------
     input
@@ -96,10 +100,11 @@ def plot_drift(
     cols = ["fov", "series", "x_drift", "y_drift"]
     drift = pd.concat([pd.read_csv(f, usecols=cols) for f in files], ignore_index=True)
     drift = drift.drop_duplicates(subset=["fov", "series"]).reset_index(drop=True)
-    ft.pl.plot_drift(
+    fig = ft.pl.plot_drift(
         drift, out=output, title=title, dpi=dpi, scatter_max=scatter_max, dmax=dmax,
         bin_size=bin_size, auto_pct=auto_pct, cmap=cmap, fontsize=fontsize,
     )
+    plt.close(fig)
     print(
         f"Plotted drift for {drift['fov'].nunique()} fovs x {drift['series'].nunique()} rounds -> {output}"
     )
