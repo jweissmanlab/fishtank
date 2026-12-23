@@ -146,6 +146,12 @@ def _register(ref, mov, z_drift, max_z_drift, crop=1024):
     return np.array([dz, dy, dx])
 
 
+def _z_step(attrs):
+    """Spacing of the planes in ``z_offsets`` (NaN for a single plane)."""
+    z = attrs["z_offsets"]
+    return float(np.median(np.diff(z))) if len(z) > 1 else np.nan
+
+
 def _shift(img, drift):
     """Shift a (..., Z, Y, X) image by an integer (z, y, x) drift, filling with zeros."""
     out = np.zeros_like(img)
@@ -267,7 +273,8 @@ def decode_psf(
     output
         Output directory. Writes ``spots_{fov}.csv`` and ``channels_{fov}.csv``.
     reg_bit
-        Bit used for series registration.
+        Bit used for series registration. It can be imaged at fewer z than the data (e.g. beads at the coverslip
+        only), but needs the same z step for ``z_drift``, which is measured in its slices and applied to the data.
     file_pattern
         Naming pattern for image files.
     color_usage
@@ -385,12 +392,30 @@ def decode_psf(
     output.mkdir(parents=True, exist_ok=True)
     _write_codewords(codebook, output / "codewords.csv")
 
-    def read(series):
-        sc = channels[(channels.series == series) & (channels.bit.isin(all_bits) | (channels.bit == reg_bit))]
+    def read_bits(sc):
         img, attrs = ft.io.read_fov(input, fov, channels=sc, file_pattern=file_pattern)
-        if img.ndim == 3:
-            img = img[np.newaxis]
-        return sc.bit.tolist(), img, attrs
+        return img.reshape(len(sc), -1, *img.shape[-2:]), attrs  # read_img squeezes single bits and planes
+
+    def read(series):
+        # The registration bit is read apart from the data: one read returns only the planes all its colors have,
+        # and beads are often imaged at a few z only
+        sc = channels[channels.series == series]
+        data = sc[sc.bit.isin(all_bits)]
+        beads, attrs = read_bits(sc[sc.bit == reg_bit])
+        beads = beads[0]
+        if len(data) == 0:
+            return [], [], beads, attrs
+        img, data_attrs = read_bits(data)
+        bead_z, data_z = attrs["z_offsets"], data_attrs["z_offsets"]
+        if np.isin(data_z, bead_z).all():
+            if len(bead_z) > len(data_z):  # beads at more planes than the data: register on the data's
+                beads = beads[np.isin(bead_z, data_z)]
+        elif z_drift and not np.isclose(_z_step(attrs), _z_step(data_attrs)):
+            raise ValueError(
+                f"Series {series}: {reg_bit} has a z step of {_z_step(attrs)} and the data {_z_step(data_attrs)}, so "
+                "a z drift in slices does not carry over. Use --z_drift False"
+            )
+        return data.bit.tolist(), img, beads, data_attrs
 
     gains = {}
     if illumination is not None:
@@ -407,14 +432,12 @@ def decode_psf(
     ref = {}
     ref_ready = threading.Event()
 
-    def process(series, bits, img):
+    def process(series, bits, img, beads):
         if series == ref_series:
             drift = np.zeros(3, int)
         else:
-            drift = _register(ref["beads"], img[bits.index(reg_bit)], z_drift, max_z_drift)
+            drift = _register(ref["beads"], beads, z_drift, max_z_drift)
         for b, im in zip(bits, img, strict=True):
-            if b not in code_bits and b not in quant_bits:
-                continue
             if bit_color[b] in gains:
                 if gains[bit_color[b]].shape != im.shape[-2:]:
                     raise ValueError(f"Illumination map {gains[bit_color[b]].shape} does not match {im.shape[-2:]}")
@@ -429,17 +452,18 @@ def decode_psf(
 
     def load(series):
         try:
-            bits, img, attrs = read(series)
+            bits, img, beads, attrs = read(series)
             if series == ref_series:
-                ref["beads"], ref["attrs"] = img[bits.index(reg_bit)], attrs
-                ref["code_img"] = np.zeros((len(code_bits), *ref["beads"].shape), np.uint16)
+                ref["beads"], ref["attrs"] = beads, attrs
+                shape = img.shape[1:] if len(bits) else beads.shape
+                ref["code_img"] = np.zeros((len(code_bits), *shape), np.uint16)
         finally:
             if series == ref_series:
                 ref_ready.set()
         ref_ready.wait()
         if "beads" not in ref:
             raise RuntimeError(f"Reference series {ref_series} could not be read")
-        return process(series, bits, img)
+        return process(series, bits, img, beads)
 
     # Read and register every series once; reads overlap with the reference read
     logger.info(f"Reading {len(series_order)} series")
