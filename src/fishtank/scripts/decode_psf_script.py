@@ -137,7 +137,9 @@ def _register(ref, mov, z_drift, max_z_drift, crop=1024):
         m = np.roll(mov, (dy, dx), axis=(1, 2))[:, y0 : y0 + crop, x0 : x0 + crop].astype(np.float32)
         r, m = r - r.mean(axis=(1, 2), keepdims=True), m - m.mean(axis=(1, 2), keepdims=True)
         best, dz = -np.inf, 0
-        for s in range(-max_z_drift, max_z_drift + 1):
+        # Keep two planes of overlap: one pair of planes says little about z, as beads look alike in nearby planes
+        limit = min(max_z_drift, max(len(r) - 2, 0))
+        for s in range(-limit, limit + 1):
             a = r[max(s, 0) : r.shape[0] + min(s, 0)]
             b = m[max(-s, 0) : m.shape[0] + min(-s, 0)]
             c = float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-12))
@@ -345,7 +347,7 @@ def decode_psf(
     z_drift
         Correct drift in z.
     max_z_drift
-        Maximum z drift in slices.
+        Maximum z drift in slices. Limited to the number of ``reg_bit`` slices minus 2, so that two slices overlap.
     scale_factor
         Microns per pixel. Default from image metadata.
     """
